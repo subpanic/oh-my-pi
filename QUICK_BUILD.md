@@ -69,15 +69,17 @@ No need to repeat `bun setup` or reinstall the toolchains. For faster native ite
 
 ## Deploy to the local fork install (macOS)
 
-If `~/.local/bin/omp` already points to `~/.local/lib/omp-fork/bin/omp`, run this from the checkout root:
+With the [build prerequisites](#first-time-setup) installed, run this from the fork checkout. No prior `omp` install or `bun setup` is needed:
 
 ```sh
 ./scripts/deploy-local-fork.sh
 ```
 
-The script builds for the current Mac, runs `--smoke-test` with a temporary home, and replaces the installed binary only if both pass. The PATH symlink and `manager.json` stay in place, so new `omp` invocations use the fork and `omp update` leaves it alone.
+The script installs missing workspace dependencies, builds the native addon if missing, and compiles `omp` for the current Mac. Only after `--smoke-test` passes in a temporary home does it install the binary under `~/.local/lib/omp-fork`. The `manager.json` there tells `omp update` to leave the fork alone. Run the same script to redeploy.
 
-The script reuses the native addon. If dependencies or native inputs changed, run `bun install` and `bun run build:native` first. To target another existing managed fork install, set `OMP_FORK_INSTALL_DIR` to its absolute root path (the directory containing `manager.json` and `bin/omp`).
+The script creates `~/.local/bin/omp` if it is free and never replaces an existing launcher. Put `~/.local/bin` first on `PATH` to use the link. If that launcher belongs to another install, run `~/.local/lib/omp-fork/bin/omp` directly or move the other launcher aside and rerun the script.
+
+Set `OMP_FORK_INSTALL_DIR` to an absolute path to use a different install root. If dependencies or native inputs changed in an already-built checkout, run `bun install` and `bun run build:native` before redeploying.
 
 ## Common build messages
 

@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { shouldSendServiceTier } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { planRequirementFor } from "@oh-my-pi/pi-catalog/compat/behavior";
+import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
 import { fetchCodexModels } from "@oh-my-pi/pi-catalog/discovery/codex";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
@@ -288,12 +290,45 @@ describe("Codex model discovery", () => {
 		}
 	});
 
+	it("discovers version-gated GPT-6.3 Astra under its plain selector when only the worker route is listed", async () => {
+		const result = await fetchCodexModels({
+			accessToken: "test-token",
+			fetchFn: async (input, init) => {
+				const version = new URL(String(input)).searchParams.get("client_version") ?? "";
+				expect(new Headers(init?.headers).get("version")).toBe(version);
+				// Astra's upstream catalog row requires Codex 0.177.0 or newer.
+				return Response.json({
+					models: Bun.semver.satisfies(version, ">=0.177.0")
+						? [
+								{
+									slug: "gpt-6.3-astra-wm",
+									context_window: 272_000,
+									max_context_window: 872_000,
+									default_reasoning_level: "low",
+									service_tiers: [{ id: "priority", name: "Fast", description: "Increased usage" }],
+								},
+							]
+						: [],
+				});
+			},
+		});
+
+		expect(result?.models.map(model => model.id)).toEqual(["gpt-6.3-astra", "gpt-6.3-astra-wm"]);
+		for (const spec of result!.models) {
+			const model = buildModel(spec);
+			expect(model.cost).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 0 });
+			expect(model.serviceTierCost).toEqual({ flex: 0.5, priority: 2 });
+			expect(shouldSendServiceTier("priority", model)).toBe(true);
+			expect(shouldSendServiceTier("ultrafast", model)).toBe(false);
+			expect(planRequirementFor(model.provider, model.id)).toBe("paid");
+		}
+	});
+
 	it("applies GPT-6 / GPT-6.1 / GPT-6.2 pricing to discovered plain and worker routes", async () => {
 		const fetchFn: typeof fetch = Object.assign(
 			async () =>
 				Response.json({
-					// GPT-6 plain rows are bundled, so their `-wm` listing also yields
-					// the plain route; GPT-6.1 Terra and GPT-6.2 are not yet bundled and ship both.
+					// Bundled plain rows are also exposed when discovery lists only their `-wm` route.
 					models: [
 						"gpt-6-sol-wm",
 						"gpt-6-luna-wm",
@@ -303,7 +338,6 @@ describe("Codex model discovery", () => {
 						"gpt-6.1-terra-wm",
 						"gpt-6.2-astra",
 						"gpt-6.2-astra-wm",
-						"gpt-6.2-sol",
 						"gpt-6.2-sol-wm",
 					].map(slug => ({
 						slug,
@@ -829,34 +863,34 @@ describe("Codex model discovery", () => {
 		}
 	});
 
-	it("keeps bundled Codex models when every account credential is rejected", async () => {
+	it("keeps exact Astra, Sol, and Terra selectors when every Codex discovery credential is rejected", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-codex-union-all-revoked-"));
-		const bundled: ModelSpec<"openai-codex-responses"> = {
-			id: "gpt-5.6-terra",
-			name: "GPT-5.6 Terra",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: "https://chatgpt.com/backend-api",
-			reasoning: true,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 372_000,
-			maxTokens: 128_000,
-		};
-		const fetchFn: typeof fetch = Object.assign(async () => new Response("forbidden", { status: 403 }), {
-			preconnect() {},
-		});
 		try {
 			const options = openaiCodexModelManagerOptions({
 				resolveAccounts: async () => [{ accessToken: "token-1", accountId: "account-1" }],
-				fetch: fetchFn,
+				fetch: async () => new Response("unauthorized", { status: 401 }),
 			});
 			const result = await resolveProviderModels(
-				{ ...options, staticModels: [bundled], cacheDbPath: path.join(tempDir, "models.db") },
+				{
+					...options,
+					staticModels: seedModels<"openai-codex-responses">("openai-codex"),
+					cacheDbPath: path.join(tempDir, "models.db"),
+				},
 				"online",
 			);
 
-			expect(result.models.map(model => model.id)).toEqual(["gpt-5.6-terra"]);
+			for (const [id, contextWindow] of [
+				["gpt-6.3-astra", 272_000],
+				["gpt-6.2-sol", 500_000],
+				["gpt-6.1-terra", 500_000],
+			] as const) {
+				expect(resolveProviderModelReference("openai-codex", id, result.models)).toMatchObject({
+					id,
+					api: "openai-codex-responses",
+					contextWindow,
+					maxTokens: 128_000,
+				});
+			}
 		} finally {
 			await fs.rm(tempDir, { recursive: true, force: true });
 		}
